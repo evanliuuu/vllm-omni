@@ -3430,6 +3430,9 @@ class OrchestratorBase:
         initial_kwargs = dict(update_kwargs)
         if params_override is not None:
             initial_kwargs["params_override"] = params_override
+        # The receiver enqueues inside submit_initial, and scheduler wait starts
+        # there. Record the stage start first so that wait is inside this window.
+        req_state.stage_submit_ts[receiver_stage_id] = _time.time()
         for request in requests:
             if already_submitted:
                 replica_id = await to_pool.submit_update(req_id, req_state, request, **update_kwargs)
@@ -3437,7 +3440,6 @@ class OrchestratorBase:
                 replica_id = await to_pool.submit_initial(req_id, req_state, request, **initial_kwargs)
             self._on_stage_submitted(receiver_stage_id, req_id, replica_id, req_state)
 
-        req_state.stage_submit_ts[receiver_stage_id] = _time.time()
         self._emit_tx_edge(
             from_stage=source_stage_id,
             from_replica=source_replica_id if source_replica_id is not None else 0,
@@ -3816,6 +3818,16 @@ class OrchestratorBase:
             for replica_id in pool.live_replica_ids():
                 pool.shutdown_replica(replica_id)
 
+    def _diffusion_params_for_samples(self, req_state: OrchestratorRequestState, src_stage_id: int, params: Any) -> Any:
+        """Tell the diffusion stage how many per-sample KV caches to receive."""
+        params = _without_per_sample_kv_count(params)
+        n = getattr(req_state.sampling_params_list[src_stage_id], "n", 1) or 1
+        if n <= 1 or not self.stage_pools[src_stage_id].per_sample_kv:
+            return params
+        params = copy.copy(params)
+        params.extra_args = {**(params.extra_args or {}), PER_SAMPLE_KV_COUNT_KEY: n}
+        return params
+
 
 class Orchestrator(OrchestratorBase):
     """Turn-based orchestrator: admits ``add_request`` / streaming / companion / interaction messages."""
@@ -3982,16 +3994,6 @@ class Orchestrator(OrchestratorBase):
         scheduler_config = getattr(self.stage_pools[stage_id].stage_vllm_config, "scheduler_config", None)
         max_num_seqs = getattr(scheduler_config, "max_num_seqs", None)
         return float("inf") if max_num_seqs is None else int(max_num_seqs)
-
-    def _diffusion_params_for_samples(self, req_state: OrchestratorRequestState, src_stage_id: int, params: Any) -> Any:
-        """Tell the diffusion stage how many per-sample KV caches to receive."""
-        params = _without_per_sample_kv_count(params)
-        n = getattr(req_state.sampling_params_list[src_stage_id], "n", 1) or 1
-        if n <= 1 or not self.stage_pools[src_stage_id].per_sample_kv:
-            return params
-        params = copy.copy(params)
-        params.extra_args = {**(params.extra_args or {}), PER_SAMPLE_KV_COUNT_KEY: n}
-        return params
 
     async def _handle_add_request(self, msg: StageSubmissionMessage) -> None:
         """Handle an add_request message from the main thread."""
