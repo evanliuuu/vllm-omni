@@ -3430,8 +3430,8 @@ class OrchestratorBase:
         initial_kwargs = dict(update_kwargs)
         if params_override is not None:
             initial_kwargs["params_override"] = params_override
-        # The receiver enqueues inside submit_initial, and scheduler wait starts
-        # there. Record the stage start first so that wait is inside this window.
+        # submit_initial and submit_update enqueue before they return.
+        # Record the stage start first so that wait is inside this window.
         req_state.stage_submit_ts[receiver_stage_id] = _time.time()
         for request in requests:
             if already_submitted:
@@ -3752,6 +3752,16 @@ class OrchestratorBase:
             )
         }
 
+    def _diffusion_params_for_samples(self, req_state: OrchestratorRequestState, src_stage_id: int, params: Any) -> Any:
+        """Tell the diffusion stage how many per-sample KV caches to receive."""
+        params = _without_per_sample_kv_count(params)
+        n = getattr(req_state.sampling_params_list[src_stage_id], "n", 1) or 1
+        if n <= 1 or not self.stage_pools[src_stage_id].per_sample_kv:
+            return params
+        params = copy.copy(params)
+        params.extra_args = {**(params.extra_args or {}), PER_SAMPLE_KV_COUNT_KEY: n}
+        return params
+
     def _build_kv_sender_info(
         self,
         sender_stage_ids: list[int],
@@ -3817,16 +3827,6 @@ class OrchestratorBase:
         for pool in self.stage_pools:
             for replica_id in pool.live_replica_ids():
                 pool.shutdown_replica(replica_id)
-
-    def _diffusion_params_for_samples(self, req_state: OrchestratorRequestState, src_stage_id: int, params: Any) -> Any:
-        """Tell the diffusion stage how many per-sample KV caches to receive."""
-        params = _without_per_sample_kv_count(params)
-        n = getattr(req_state.sampling_params_list[src_stage_id], "n", 1) or 1
-        if n <= 1 or not self.stage_pools[src_stage_id].per_sample_kv:
-            return params
-        params = copy.copy(params)
-        params.extra_args = {**(params.extra_args or {}), PER_SAMPLE_KV_COUNT_KEY: n}
-        return params
 
 
 class Orchestrator(OrchestratorBase):

@@ -329,21 +329,17 @@ class TestStageGenExcludesQueueWait:
 
     _SUBMIT = 10.0
 
-    def _run(
+    def _make_pipeline(
         self,
-        mocker,
-        stages: list[tuple[float, float | None]],
+        n_stages: int,
         *,
-        stage_type: str = "diffusion",
         orchestrator_wait_ms: float | None = 1.0,
-        replay_final: bool = False,
-    ) -> tuple[dict[str, float], list[Any], Any]:
+        request_timestamp: float | None = None,
+    ):
         from vllm_omni.engine.orchestrator import Orchestrator, OrchestratorRequestState
         from vllm_omni.engine.stage_pool import StagePool, _ReplicaMetrics
-        from vllm_omni.entrypoints.omni_base import OmniBase
-        from vllm_omni.metrics.stats import OrchestratorAggregator
 
-        n_stages = len(stages)
+        timestamp = self._SUBMIT if request_timestamp is None else request_timestamp
         pools = []
         for stage_id in range(n_stages):
             pool = object.__new__(StagePool)
@@ -355,12 +351,13 @@ class TestStageGenExcludesQueueWait:
         orchestrator = object.__new__(Orchestrator)
         orchestrator.collect_stage_metrics = True
         orchestrator.stage_pools = pools
+        orchestrator._transfer_emitter = None
         req_state = OrchestratorRequestState(
             request_id="req-queue",
-            sampling_params_list=[SimpleNamespace(num_inference_steps=4) for _ in stages],
+            sampling_params_list=[SimpleNamespace(num_inference_steps=4) for _ in range(n_stages)],
             final_stage_id=n_stages - 1,
         )
-        req_state.request_timestamp = self._SUBMIT
+        req_state.request_timestamp = timestamp
         if orchestrator_wait_ms is not None:
             req_state.pipeline_timings["queue_wait_ms"] = orchestrator_wait_ms
         orchestrator.request_states = {"req-queue": req_state}
@@ -370,6 +367,12 @@ class TestStageGenExcludesQueueWait:
             routed.append(stage_metrics)
 
         orchestrator._route_output = record_route
+        return orchestrator, req_state, routed
+
+    def _make_omni_base(self, mocker, n_stages: int, *, stage_type: str = "diffusion"):
+        from vllm_omni.entrypoints.omni_base import OmniBase
+        from vllm_omni.metrics.stats import OrchestratorAggregator
+
         aggregator = OrchestratorAggregator(
             num_stages=n_stages,
             log_stats=False,
@@ -396,6 +399,62 @@ class TestStageGenExcludesQueueWait:
             "vllm_omni.entrypoints.omni_base.OmniRequestOutput.from_stage_output",
             return_value=SimpleNamespace(),
         )
+        return obj, aggregator
+
+    @staticmethod
+    def _stage_output(stage_type: str, metrics: dict[str, float]) -> SimpleNamespace:
+        return SimpleNamespace(
+            request_id="req-queue",
+            finished=True,
+            metrics=metrics,
+            outputs=[],
+            stage_durations={},
+            peak_memory_mb=0.0,
+            final_output_type="image" if stage_type == "diffusion" else "text",
+            images=None,
+        )
+
+    def _publish_stage_result(
+        self,
+        obj,
+        aggregator,
+        output,
+        stage_metrics,
+        *,
+        stage_id: int,
+        n_stages: int,
+        submit_ts: float,
+    ):
+        result = SimpleNamespace(
+            request_id="req-queue",
+            stage_id=stage_id,
+            replica_id=0,
+            stage_submit_ts=submit_ts,
+            metrics=stage_metrics,
+            engine_outputs=output,
+        )
+        obj._process_single_result(
+            result,
+            stage_id,
+            aggregator,
+            {"req-queue": self._SUBMIT},
+            self._SUBMIT,
+            n_stages - 1,
+        )
+        return result
+
+    def _run(
+        self,
+        mocker,
+        stages: list[tuple[float, float | None]],
+        *,
+        stage_type: str = "diffusion",
+        orchestrator_wait_ms: float | None = 1.0,
+        replay_final: bool = False,
+    ) -> tuple[dict[str, float], list[Any], Any]:
+        n_stages = len(stages)
+        orchestrator, req_state, routed = self._make_pipeline(n_stages, orchestrator_wait_ms=orchestrator_wait_ms)
+        obj, aggregator = self._make_omni_base(mocker, n_stages, stage_type=stage_type)
 
         final_output = None
         final_result = None
@@ -404,16 +463,7 @@ class TestStageGenExcludesQueueWait:
             raw_metrics: dict[str, float] = {}
             if scheduler_wait_ms is not None:
                 raw_metrics["scheduler_queue_wait_ms"] = scheduler_wait_ms
-            final_output = SimpleNamespace(
-                request_id="req-queue",
-                finished=True,
-                metrics=raw_metrics,
-                outputs=[],
-                stage_durations={},
-                peak_memory_mb=0.0,
-                final_output_type="image" if stage_type == "diffusion" else "text",
-                images=None,
-            )
+            final_output = self._stage_output(stage_type, raw_metrics)
             req_state.stage_submit_ts[stage_id] = self._SUBMIT
             mocker.patch(
                 "vllm_omni.engine.stage_pool._time.time",
@@ -422,21 +472,14 @@ class TestStageGenExcludesQueueWait:
             asyncio.run(orchestrator._handle_processed_outputs(stage_id, 0, [final_output]))
             stage_metrics = routed[-1]
             built.append(stage_metrics)
-            final_result = SimpleNamespace(
-                request_id="req-queue",
-                stage_id=stage_id,
-                replica_id=0,
-                stage_submit_ts=self._SUBMIT,
-                metrics=stage_metrics,
-                engine_outputs=final_output,
-            )
-            obj._process_single_result(
-                final_result,
-                stage_id,
+            final_result = self._publish_stage_result(
+                obj,
                 aggregator,
-                {"req-queue": self._SUBMIT},
-                self._SUBMIT,
-                n_stages - 1,
+                final_output,
+                stage_metrics,
+                stage_id=stage_id,
+                n_stages=n_stages,
+                submit_ts=self._SUBMIT,
             )
         if replay_final:
             obj._process_single_result(
@@ -510,58 +553,29 @@ class TestStageGenExcludesQueueWait:
         assert built[0].stage_stats.total_gen_time_ms == pytest.approx(750.0)
         assert prom.observe_queue_wait.call_args.args[0] == pytest.approx(0.25)
 
-    def test_downstream_start_precedes_scheduler_enqueue(self, mocker) -> None:
-        """stage_submit_ts is taken before submit_initial returns.
-
-        The receiver can enqueue, and the scheduler wait can start, before that
-        return. Recording the start afterward makes the subtracted wait larger
-        than the measured stage window.
-        """
-        from vllm_omni.engine.orchestrator import Orchestrator, OrchestratorRequestState
-        from vllm_omni.engine.stage_pool import StagePool, _ReplicaMetrics
-        from vllm_omni.entrypoints.omni_base import OmniBase
-        from vllm_omni.metrics.stats import OrchestratorAggregator
-
-        enqueue_at = 10.0
+    @pytest.mark.parametrize("already_submitted", [False, True])
+    def test_downstream_start_precedes_scheduler_enqueue(self, mocker, already_submitted: bool) -> None:
+        """stage_submit_ts is taken before submit_initial and submit_update return."""
+        enqueue_at = self._SUBMIT
         returned_at = 10.5
         admitted_at = 10.4
         finished_at = 10.7
-        wait_ms = (admitted_at - enqueue_at) * 1000.0
         clock = {"t": enqueue_at}
 
         def now() -> float:
             return clock["t"]
 
-        async def submit_initial(*_args, **_kwargs) -> int:
+        async def enqueue_then_return(*_args, **_kwargs) -> int:
             clock["t"] = returned_at
             return 0
 
-        pools = []
-        for stage_id in range(2):
-            pool = object.__new__(StagePool)
-            pool.stage_id = stage_id
-            pool.collect_stage_metrics = False
-            pool._output_processor = SimpleNamespace()
-            pool._replica_metrics = {0: _ReplicaMetrics()}
-            pools.append(pool)
-        pools[1].submit_initial = submit_initial
-        orchestrator = object.__new__(Orchestrator)
-        orchestrator.collect_stage_metrics = True
-        orchestrator.stage_pools = pools
-        orchestrator._transfer_emitter = None
-        req_state = OrchestratorRequestState(
-            request_id="req-queue",
-            sampling_params_list=[SimpleNamespace(num_inference_steps=4), SimpleNamespace(num_inference_steps=4)],
-            final_stage_id=1,
+        orchestrator, req_state, routed = self._make_pipeline(
+            2, orchestrator_wait_ms=None, request_timestamp=enqueue_at
         )
-        req_state.request_timestamp = enqueue_at
-        orchestrator.request_states = {"req-queue": req_state}
-        routed: list[Any] = []
-
-        async def record_route(_stage_id, _replica_id, _output, _state, stage_metrics):
-            routed.append(stage_metrics)
-
-        orchestrator._route_output = record_route
+        receiver = orchestrator.stage_pools[1]
+        receiver.submit_initial = enqueue_then_return
+        receiver.submit_update = enqueue_then_return
+        obj, aggregator = self._make_omni_base(mocker, 2)
         mocker.patch("vllm_omni.engine.orchestrator._time.time", now)
         mocker.patch("vllm_omni.engine.stage_pool._time.time", now)
         asyncio.run(
@@ -572,7 +586,7 @@ class TestStageGenExcludesQueueWait:
                 source_stage_id=0,
                 source_replica_id=0,
                 receiver_stage_id=1,
-                already_submitted=False,
+                already_submitted=already_submitted,
                 t_submit_start=enqueue_at,
             )
         )
@@ -580,58 +594,17 @@ class TestStageGenExcludesQueueWait:
         assert req_state.stage_submit_ts[1] < returned_at
 
         clock["t"] = finished_at
-        output = SimpleNamespace(
-            request_id="req-queue",
-            finished=True,
-            metrics={"scheduler_queue_wait_ms": wait_ms},
-            outputs=[],
-            stage_durations={},
-            peak_memory_mb=0.0,
-            final_output_type="image",
-            images=None,
-        )
+        output = self._stage_output("diffusion", {"scheduler_queue_wait_ms": (admitted_at - enqueue_at) * 1000.0})
         asyncio.run(orchestrator._handle_processed_outputs(1, 0, [output]))
-        aggregator = OrchestratorAggregator(
-            num_stages=2,
-            log_stats=False,
-            wall_start_ts=enqueue_at,
-            final_stage_id_for_e2e=1,
-        )
-        obj = object.__new__(OmniBase)
-        obj._enable_ar_profiler = False
-        obj.collect_stage_metrics = True
-        obj.request_states = {"req-queue": SimpleNamespace(consumed_metric_message_ids=set())}
-        obj.prom_metrics = mocker.Mock(spec=OmniPrometheusMetrics)
-        obj.mod_metrics = mocker.Mock()
-        obj._publish_request_gauges = mocker.Mock()
-        obj.engine = SimpleNamespace(
-            get_stage_metadata=lambda stage_id: SimpleNamespace(
-                stage_type="diffusion",
-                final_output=stage_id == 1,
-                final_output_type="image",
-                model_stage="diffusion",
-            )
-        )
-        mocker.patch("vllm_omni.entrypoints.omni_base.observe_modality_at_finalize")
-        mocker.patch(
-            "vllm_omni.entrypoints.omni_base.OmniRequestOutput.from_stage_output",
-            return_value=SimpleNamespace(),
-        )
         stage_metrics = routed[-1]
-        obj._process_single_result(
-            SimpleNamespace(
-                request_id="req-queue",
-                stage_id=1,
-                replica_id=0,
-                stage_submit_ts=req_state.stage_submit_ts[1],
-                metrics=stage_metrics,
-                engine_outputs=output,
-            ),
-            1,
+        self._publish_stage_result(
+            obj,
             aggregator,
-            {"req-queue": enqueue_at},
-            enqueue_at,
-            1,
+            output,
+            stage_metrics,
+            stage_id=1,
+            n_stages=2,
+            submit_ts=req_state.stage_submit_ts[1],
         )
         generation_ms = (finished_at - admitted_at) * 1000.0
         assert output.stage_durations["stage_1_gen_ms"] == pytest.approx(generation_ms)
