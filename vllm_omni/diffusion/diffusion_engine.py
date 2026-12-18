@@ -2040,14 +2040,25 @@ class DiffusionEngine:
             validated.append((height, width, prompt))
         return validated
 
+    def _resolve_dummy_num_frames(self, num_frames: int | None = None) -> int | None:
+        """Warmup frame count. ``None`` means the run should be skipped."""
+        model_class_name = self.od_config.model_class_name
+        if model_class_name is None:
+            raise RuntimeError("Dummy request requires a resolved model_class_name")
+        if num_frames is None:
+            _, supports_audio_input = supports_multimodal_input(self.od_config)
+            num_frames = get_dummy_run_num_frames(model_class_name, supports_audio_input)
+        if num_frames <= 0:
+            return None
+        return num_frames
+
     def _warmup_denoise_graph_profiles(self, profiles: object) -> None:
         """Run representative text-only requests before serving to capture graphs."""
         validated = self._validate_denoise_graph_profiles(self.od_config, profiles)
-        model_class_name = self.od_config.model_class_name
-        if model_class_name is None:
-            raise RuntimeError("Denoise graph warmup requires a resolved model_class_name")
-        _, supports_audio_input = supports_multimodal_input(self.od_config)
-        num_frames = get_dummy_run_num_frames(model_class_name, supports_audio_input)
+        num_frames = self._resolve_dummy_num_frames()
+        if num_frames is None:
+            logger.info("Skipping denoise graph warmup (num_frames=0)")
+            return
         for index, (height, width, prompt) in enumerate(validated):
             request = OmniDiffusionRequest(
                 prompt=OmniTextPrompt(prompt=prompt),
@@ -2079,10 +2090,11 @@ class DiffusionEngine:
         num_frames: int | None = None,
     ) -> OmniDiffusionRequest | None:
         """Build a startup request; explicit frame counts bypass the warmup policy."""
+        num_frames = self._resolve_dummy_num_frames(num_frames)
+        if num_frames is None:
+            return None
         prompt = OmniTextPrompt(prompt="dummy run")
         model_class_name = self.od_config.model_class_name
-        if model_class_name is None:
-            raise RuntimeError("Dummy request requires a resolved model_class_name")
         supports_image_input, supports_audio_input = supports_multimodal_input(self.od_config)
         if supports_image_input:
             color_format = image_color_format(model_class_name)
@@ -2093,10 +2105,6 @@ class DiffusionEngine:
             audio_sr = 16000
             prompt.setdefault("multi_modal_data", {})["audio"] = np.random.randn(audio_sr * 2).astype(np.float32)
 
-        if num_frames is None:
-            num_frames = get_dummy_run_num_frames(model_class_name, supports_audio_input)
-        if num_frames <= 0:
-            return None
         return OmniDiffusionRequest(
             prompt=prompt,
             request_id=DUMMY_DIFFUSION_REQUEST_ID,

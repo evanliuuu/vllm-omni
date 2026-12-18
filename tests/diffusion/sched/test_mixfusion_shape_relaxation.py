@@ -25,9 +25,11 @@ import vllm_omni.diffusion.registry as registry_module
 from vllm_omni.diffusion.data import OmniDiffusionConfig
 from vllm_omni.diffusion.mixfusion.scheduling import MixFusionRequestInfo
 from vllm_omni.diffusion.registry import supports_mixfusion
+from vllm_omni.diffusion.request import OmniDiffusionRequest
 from vllm_omni.diffusion.sched.base_scheduler import BaseScheduler
 from vllm_omni.diffusion.sched.interface import RequestBatchSamplingParamsKey, StepBatchSamplingParamsKey
 from vllm_omni.diffusion.sched.request_scheduler import RequestScheduler
+from vllm_omni.inputs.data import OmniDiffusionSamplingParams
 
 pytestmark = [pytest.mark.core_model, pytest.mark.cpu]
 
@@ -153,6 +155,34 @@ def test_batch_key_shape(monkeypatch, scheduler_cls, pipeline_cls, prompt, overr
         assert (key.height, key.width, key.resolution) == expected
         # Only resolution is relaxed; other shape fields keep splitting.
         assert key.num_frames is None
+
+
+def test_step_batch_key_default_matches_an_omitted_frame_count(monkeypatch):
+    """A step-batch key that leaves num_frames unspecified matches an omitted request."""
+    scheduler = _initialized_scheduler(_Scheduler, monkeypatch, _PlainPipeline)
+    omitted = OmniDiffusionRequest(
+        prompt="a cat",
+        request_id="omitted",
+        sampling_params=OmniDiffusionSamplingParams(height=512, width=768),
+    )
+    explicit = OmniDiffusionRequest(
+        prompt="a cat",
+        request_id="explicit",
+        sampling_params=OmniDiffusionSamplingParams(height=512, width=768, num_frames=1),
+    )
+    omitted_key = scheduler._build_sampling_params_key(omitted)
+    explicit_key = scheduler._build_sampling_params_key(explicit)
+    unspecified = StepBatchSamplingParamsKey(
+        **{
+            field.name: getattr(omitted_key, field.name)
+            for field in fields(StepBatchSamplingParamsKey)
+            if field.name != "num_frames"
+        }
+    )
+
+    assert unspecified == omitted_key
+    assert explicit_key.num_frames == 1
+    assert explicit_key != omitted_key
 
 
 @pytest.mark.parametrize(

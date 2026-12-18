@@ -1580,6 +1580,26 @@ def test_denoise_graph_warmup_profiles_submit_text_only_requests(monkeypatch):
 
 
 @pytest.mark.cpu
+def test_denoise_graph_warmup_skips_non_positive_dummy_frames(monkeypatch):
+    engine = object.__new__(DiffusionEngine)
+    engine.od_config = SimpleNamespace(
+        diffusion_use_graph=True,
+        enforce_eager=False,
+        diffusion_graph_release_after_denoise=False,
+        model_class_name="Flux3Pipeline",
+    )
+    monkeypatch.setattr(diffusion_engine_module, "pipeline_supports", lambda *_: True)
+    monkeypatch.setattr(diffusion_engine_module, "supports_multimodal_input", lambda _: (False, False))
+    monkeypatch.setattr(diffusion_engine_module, "get_dummy_run_num_frames", lambda *_: 0)
+
+    def submit(_request):
+        raise AssertionError("graph warmup must not submit a non-positive frame count")
+
+    engine.add_req_and_wait_for_response = submit
+    engine._warmup_denoise_graph_profiles([{"height": 512, "width": 512}])
+
+
+@pytest.mark.cpu
 @pytest.mark.parametrize(
     "profiles",
     [[], [{"height": 0, "width": 512}], [{"height": 512, "width": True}], [{}] * 3],

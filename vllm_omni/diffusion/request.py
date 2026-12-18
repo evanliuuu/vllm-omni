@@ -24,13 +24,13 @@ def resolve_video_num_frames(
     default_num_frames: int,
     is_dummy_run: bool,
 ) -> int:
-    """Resolve the shared image-model frame sentinel for a video pipeline.
+    """Resolve an omitted frame count, or the legacy one-frame sentinel, for a video pipeline.
 
-    ``OmniDiffusionSamplingParams`` defaults ``num_frames`` to one for image
-    models, so an omitted video API field reaches model code as ``1``. Video
-    pipelines with a different default must materialize it at their boundary.
-    Startup profiling intentionally requests one frame, however, and must stay
-    lightweight.
+    ``OmniDiffusionSamplingParams.num_frames`` is ``None`` when the caller omits it.
+    This helper still treats ``1`` on a real request as unset, because older callers
+    used that image-model sentinel. Video pipelines with a different default must
+    materialize it at their boundary. Startup profiling intentionally requests one
+    frame, however, and must stay lightweight.
     """
     if num_frames is None or (num_frames == 1 and not is_dummy_run):
         return default_num_frames

@@ -2553,7 +2553,7 @@ def test_seconds_defaults_fps_and_frames(test_client, mocker: MockerFixture):
 
 @pytest.mark.parametrize(
     ("fields", "expected_frames", "expected_fps"),
-    [({}, 1, 30), ({"fps": "20"}, 40, 20), ({"num_frames": "13"}, 13, 30)],
+    [({}, None, 30), ({"fps": "20"}, 40, 20), ({"num_frames": "13"}, 13, 30)],
 )
 def test_sim_auto_video_duration_and_encoding_fps(
     test_client, mocker: MockerFixture, fields, expected_frames, expected_fps

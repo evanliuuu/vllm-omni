@@ -297,6 +297,9 @@ def test_admission_keeps_request_identity(bundle):
     assert result.sampling_params.extra_args == {"session_id": "file-1", "close_session": True, "reset": True}
     assert result.sampling_params.num_frames == 39
     assert sampling.num_frames is None
+    result.prompt["multi_modal_data"]["video"] = result.prompt["multi_modal_data"]["video"][:-1]
+    with pytest.raises(OmniClientError, match="at least 39 frames"):
+        pre_process(result)
 
 
 def test_admission_accepts_omitted_num_frames(bundle):
@@ -317,9 +320,7 @@ def test_admission_accepts_omitted_num_frames(bundle):
     result = pre_process(request)
 
     assert result.sampling_params.num_frames == 39
-    result.prompt["multi_modal_data"]["video"] = result.prompt["multi_modal_data"]["video"][:-1]
-    with pytest.raises(OmniClientError, match="at least 39 frames"):
-        pre_process(result)
+    assert sampling.num_frames is None
 
 
 def test_file_request_rejects_caller_owned_tick_session(bundle):
