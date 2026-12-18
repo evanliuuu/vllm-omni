@@ -2043,6 +2043,11 @@ class DiffusionEngine:
     def _warmup_denoise_graph_profiles(self, profiles: object) -> None:
         """Run representative text-only requests before serving to capture graphs."""
         validated = self._validate_denoise_graph_profiles(self.od_config, profiles)
+        model_class_name = self.od_config.model_class_name
+        if model_class_name is None:
+            raise RuntimeError("Denoise graph warmup requires a resolved model_class_name")
+        _, supports_audio_input = supports_multimodal_input(self.od_config)
+        num_frames = get_dummy_run_num_frames(model_class_name, supports_audio_input)
         for index, (height, width, prompt) in enumerate(validated):
             request = OmniDiffusionRequest(
                 prompt=OmniTextPrompt(prompt=prompt),
@@ -2051,6 +2056,7 @@ class DiffusionEngine:
                     height=height,
                     width=width,
                     num_inference_steps=2,
+                    num_frames=num_frames,
                     seed=0,
                 ),
             )

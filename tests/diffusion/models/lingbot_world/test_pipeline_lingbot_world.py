@@ -1588,6 +1588,15 @@ def test_request_validation_accepts_frames_beyond_previous_limit() -> None:
     assert (parsed.height, parsed.width, parsed.num_frames, parsed.max_sequence_length) == (480, 832, 129, 512)
 
 
+def test_omitted_num_frames_uses_one_causal_block() -> None:
+    module = _load_pipeline_module()
+    sampling = _SamplingParams(height=480, width=832, num_frames=None)
+
+    parsed = _pipeline(module)._parse_request(_RequestBatch(_prompt(), sampling))
+
+    assert parsed.num_frames == 9
+
+
 @pytest.mark.parametrize(
     ("sampling", "message"),
     [

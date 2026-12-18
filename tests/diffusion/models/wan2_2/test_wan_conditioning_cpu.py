@@ -17,6 +17,8 @@ import pytest
 import torch
 from diffusers.models.autoencoders.autoencoder_kl_wan import AutoencoderKLWan
 
+from vllm_omni.inputs.data import OmniDiffusionSamplingParams
+
 _PATH = Path(__file__).resolve().parents[4] / "vllm_omni/diffusion/models/wan2_2/conditioning.py"
 _SPEC = importlib.util.spec_from_file_location("wan_conditioning_cpu", _PATH)
 conditioning = importlib.util.module_from_spec(_SPEC)
@@ -111,6 +113,14 @@ def test_no_image_contract_requires_metadata_and_no_latents():
 def test_effective_dimensions_preserve_wan_rounding():
     sampling = SimpleNamespace(height=385, width=417, num_frames=18)
     assert conditioning.effective_wan_dimensions(sampling, 16, 4, (1, 2, 2)) == (384, 416, 17)
+
+
+def test_omitted_num_frames_uses_wan_default_and_explicit_one_stays_one():
+    omitted = OmniDiffusionSamplingParams()
+    explicit = OmniDiffusionSamplingParams(num_frames=1)
+
+    assert conditioning.effective_wan_dimensions(omitted, 8, 4, (1, 2, 2))[2] == 81
+    assert conditioning.effective_wan_dimensions(explicit, 8, 4, (1, 2, 2))[2] == 1
 
 
 @pytest.mark.parametrize("stage", ["encode", "generation"])

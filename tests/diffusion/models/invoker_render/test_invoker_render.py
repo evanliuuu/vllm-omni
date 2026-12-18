@@ -296,7 +296,27 @@ def test_admission_keeps_request_identity(bundle):
     result = pre_process(request)
     assert result.sampling_params.extra_args == {"session_id": "file-1", "close_session": True, "reset": True}
     assert result.sampling_params.num_frames == 39
-    assert sampling.num_frames == 1
+    assert sampling.num_frames is None
+
+
+def test_admission_accepts_omitted_num_frames(bundle):
+    pre_process = get_invoker_render_pre_process_func(OmniDiffusionConfig.from_kwargs(model=str(bundle)))
+    sampling = OmniDiffusionSamplingParams(num_frames=None, seed=42)
+    request = OmniDiffusionRequest(
+        {
+            "prompt": "Render the road",
+            "multi_modal_data": {
+                "image": Image.new("RGB", (1344, 768)),
+                "video": np.zeros((39, 256, 448, 3), dtype=np.uint8),
+            },
+        },
+        sampling,
+        "file-none",
+    )
+
+    result = pre_process(request)
+
+    assert result.sampling_params.num_frames == 39
     result.prompt["multi_modal_data"]["video"] = result.prompt["multi_modal_data"]["video"][:-1]
     with pytest.raises(OmniClientError, match="at least 39 frames"):
         pre_process(result)

@@ -1537,9 +1537,9 @@ def test_kandinsky6_serving_defers_checkpoint_defaults_and_preserves_explicit_va
     assert engine.captured_sampling_params_list is not None
     sampling = engine.captured_sampling_params_list[0]
     assert (sampling.width, sampling.height) == (None, None)
-    # The generic image-model sentinel is resolved to the checkpoint's video
-    # length by Kandinsky6TI2VAPipeline._resolve_generation_settings().
-    assert sampling.num_frames == 1
+    # Omitted frames stay unset. Kandinsky6TI2VAPipeline resolves None to the
+    # checkpoint length in _resolve_generation_settings().
+    assert sampling.num_frames is None
     assert sampling.num_inference_steps is None
     assert sampling.fps == 24.0
 
@@ -1556,6 +1556,19 @@ def test_kandinsky6_serving_defers_checkpoint_defaults_and_preserves_explicit_va
     assert (sampling.width, sampling.height) == (512, 320)
     assert sampling.num_frames == 25
     assert sampling.num_inference_steps == 10
+
+
+def test_seconds_only_model_owned_fps_leaves_num_frames_unset():
+    engine = FakeAsyncOmni()
+    engine.model_class_name = "Cosmos3NanoSimAutoPipeline"
+    handler = OmniOpenAIServingVideo.for_diffusion(engine, model_name="cosmos3-nano-sim-auto")
+
+    asyncio.run(handler._run_and_extract(VideoGenerationRequest(prompt="a car turns", seconds="4"), "seconds-only"))
+
+    assert engine.captured_sampling_params_list is not None
+    sampling = engine.captured_sampling_params_list[0]
+    assert sampling.num_frames is None
+    assert sampling.extra_args["duration"] == 4.0
 
 
 def test_i2v_video_generation_with_image_reference_form(test_client, mocker: MockerFixture):

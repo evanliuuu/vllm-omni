@@ -4270,6 +4270,34 @@ class TestForwardRouting:
         assert [call["num_inference_steps"] for call in pipeline.scheduler.set_timesteps_calls] == expected["steps"]
         assert all(call["shift"] == expected["flow"][0] for call in pipeline.scheduler.set_timesteps_calls)
 
+    def test_action_branch_runs_when_num_frames_is_omitted(self, make_cosmos3_pipeline) -> None:
+        pipeline = make_cosmos3_pipeline()
+        captured = self._install_forward_stubs(pipeline)
+        pipeline.transformer = pipeline.transformer.__class__(latent_channel_size=2, action_gen=True, action_dim=4)
+        sampling = OmniDiffusionSamplingParams(
+            height=16,
+            width=16,
+            seed=123,
+            extra_args={
+                "action_mode": "policy",
+                "raw_action_dim": 2,
+                "domain_name": "bridge_orig_lerobot",
+            },
+        )
+
+        pipeline.forward(
+            make_request_batch(
+                {
+                    "prompt": "Pick the block.",
+                    "modalities": ["video"],
+                    "additional_information": {"preprocessed_image": torch.zeros(1, 3, 16, 16)},
+                },
+                sampling,
+            )
+        )
+
+        assert captured["format"]["num_frames"] == 17
+
     def _record_t2i_events(self, pipeline) -> list[Any]:
         """Use the real latent draw and record draws and diffusions in call order."""
         events: list[Any] = []

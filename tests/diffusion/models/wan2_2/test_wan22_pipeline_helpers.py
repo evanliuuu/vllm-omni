@@ -23,6 +23,7 @@ from vllm_omni.diffusion.models.wan2_2.pipeline_wan2_2_s2v import Wan22S2VPipeli
 from vllm_omni.diffusion.models.wan2_2.pipeline_wan2_2_vace import Wan22VACEPipeline
 from vllm_omni.diffusion.request import DUMMY_DIFFUSION_REQUEST_ID
 from vllm_omni.diffusion.worker.request_batch import DiffusionRequestBatch
+from vllm_omni.inputs.data import OmniDiffusionSamplingParams
 
 pytestmark = [pytest.mark.core_model, pytest.mark.cpu, pytest.mark.diffusion]
 
@@ -368,3 +369,24 @@ def test_wan_decode_dummy_run_synthesizes_latents() -> None:
     result = pipeline.run_stage(DiffusionRequestBatch(requests=[request]))
 
     assert result.shape == (1, 16, 3, 8, 12)
+
+
+def test_decode_dummy_omitted_num_frames_stays_one_latent_frame() -> None:
+    pipeline = object.__new__(Wan22Pipeline)
+    torch.nn.Module.__init__(pipeline)
+    pipeline.stage_role = DiffusionStageRole.DECODE
+    pipeline.device = torch.device("cpu")
+    pipeline.vae = SimpleNamespace(dtype=torch.float32, config=SimpleNamespace(z_dim=16))
+    pipeline.vae_scale_factor_temporal = 4
+    pipeline.vae_scale_factor_spatial = 8
+    pipeline.decode_batch = lambda batch: batch.requests[0].prompt["latents"]
+    request = SimpleNamespace(
+        request_id=DUMMY_DIFFUSION_REQUEST_ID,
+        is_dummy_run_request_id=lambda request_id: request_id == DUMMY_DIFFUSION_REQUEST_ID,
+        prompt={"prompt": "dummy run"},
+        sampling_params=OmniDiffusionSamplingParams(height=64, width=96),
+    )
+
+    result = pipeline.run_stage(DiffusionRequestBatch(requests=[request]))
+
+    assert result.shape == (1, 16, 1, 8, 12)

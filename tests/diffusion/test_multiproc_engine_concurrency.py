@@ -902,8 +902,11 @@ class TestSerialEngineOperations:
         engine.od_config.diffusion_use_graph = True
         engine.od_config.enforce_eager = False
         engine.od_config.diffusion_graph_release_after_denoise = False
+        engine.od_config.model_class_name = "Flux3Pipeline"
         engine.add_req_and_wait_for_response = lambda _: SimpleNamespace(error=None)
         monkeypatch.setattr(engine_module, "pipeline_supports", lambda *_: True)
+        monkeypatch.setattr(engine_module, "supports_multimodal_input", lambda _: (False, False))
+        monkeypatch.setattr(engine_module, "get_dummy_run_num_frames", lambda *_: 1)
         res_q.put(
             {
                 "type": DIFFUSION_RPC_RESULT_ENVELOPE,

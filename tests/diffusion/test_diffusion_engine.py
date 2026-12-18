@@ -1555,9 +1555,12 @@ def test_denoise_graph_warmup_profiles_submit_text_only_requests(monkeypatch):
         diffusion_use_graph=True,
         enforce_eager=False,
         diffusion_graph_release_after_denoise=False,
+        model_class_name="Flux3Pipeline",
     )
     requests = []
     monkeypatch.setattr(diffusion_engine_module, "pipeline_supports", lambda *_: True)
+    monkeypatch.setattr(diffusion_engine_module, "supports_multimodal_input", lambda _: (False, False))
+    monkeypatch.setattr(diffusion_engine_module, "get_dummy_run_num_frames", lambda *_: 1)
 
     def submit(request):
         requests.append(request)
@@ -1572,6 +1575,7 @@ def test_denoise_graph_warmup_profiles_submit_text_only_requests(monkeypatch):
 
     assert [(r.sampling_params.height, r.sampling_params.width) for r in requests] == [(512, 512), (768, 768)]
     assert [r.prompt["prompt"] for r in requests] == ["a fox", "a photo"]
+    assert all(r.sampling_params.num_frames == 1 for r in requests)
     assert all(r.sampling_params.num_inference_steps == 2 and r.is_dummy_run() for r in requests)
 
 
@@ -1614,9 +1618,14 @@ def test_denoise_graph_warmup_profiles_are_rejected_before_workers_start(monkeyp
 def test_denoise_graph_warmup_rejects_capture_fallback(monkeypatch):
     engine = object.__new__(DiffusionEngine)
     engine.od_config = SimpleNamespace(
-        diffusion_use_graph=True, enforce_eager=False, diffusion_graph_release_after_denoise=False
+        diffusion_use_graph=True,
+        enforce_eager=False,
+        diffusion_graph_release_after_denoise=False,
+        model_class_name="Flux3Pipeline",
     )
     monkeypatch.setattr(diffusion_engine_module, "pipeline_supports", lambda *_: True)
+    monkeypatch.setattr(diffusion_engine_module, "supports_multimodal_input", lambda _: (False, False))
+    monkeypatch.setattr(diffusion_engine_module, "get_dummy_run_num_frames", lambda *_: 1)
     engine.add_req_and_wait_for_response = lambda _: SimpleNamespace(error=None)
     engine.collective_rpc = lambda **_: [False]
     with pytest.raises(RuntimeError, match="did not leave a graph"):
